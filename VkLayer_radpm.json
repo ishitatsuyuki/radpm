@@ -1,0 +1,22 @@
+{
+  "file_format_version": "1.0.0",
+  "layer": {
+    "name": "VK_LAYER_RADPM_dpm",
+    "type": "GLOBAL",
+    "library_path": "./libVkLayer_radpm.so",
+    "api_version": "1.4.300",
+    "implementation_version": "1",
+    "description": "Reports Vulkan frame presentation pacing via shared memory to radpmd",
+    "functions": {
+      "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion",
+      "vkGetInstanceProcAddr": "radpm_GetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "radpm_GetDeviceProcAddr"
+    },
+    "enable_environment": {
+      "RADPM_ENABLE": "1"
+    },
+    "disable_environment": {
+      "RADPM_DISABLE": "1"
+    }
+  }
+}
