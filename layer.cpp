@@ -188,17 +188,16 @@ struct ShmClient {
             return;
         }
 
-        bool is_spike = false;
         if (ema_us <= 0.0) {
             ema_us = dt_us;
         } else {
-            if (dt_us > ema_us * 1.35 && dt_us > 12000.0) {
-                is_spike = true;
-                s.recent_spike_us.store(static_cast<uint32_t>(dt_us), std::memory_order_relaxed);
-                s.last_spike_ns.store(now, std::memory_order_relaxed);
-            }
-            // Fast-ish EMA (alpha = 0.125) over frame intervals
-            ema_us = ema_us * 0.875 + dt_us * 0.125;
+            // Clamp single-frame outliers so brief hitches/loading stalls don't drag EMA down
+            double clamped = dt_us;
+            if (clamped > ema_us * 1.5) clamped = ema_us * 1.5;
+            if (clamped < ema_us * 0.5) clamped = ema_us * 0.5;
+            // Slower EMA (alpha = 0.04) after initial warmup for stable FPS tracking
+            double alpha = (frame_num < 30) ? 0.125 : 0.04;
+            ema_us = ema_us * (1.0 - alpha) + clamped * alpha;
         }
 
         uint32_t cur_ema_us = static_cast<uint32_t>(ema_us + 0.5);
@@ -214,22 +213,19 @@ struct ShmClient {
         bool should_kick = false;
         RadpmKickReason reason = RADPM_KICK_FPS_CHANGE;
 
-        // First stable FPS estimate after 5 frames
-        if (last_fps_x100 == 0 && frame_num >= 5) {
+        // First stable FPS estimate after 10 frames
+        if (last_fps_x100 == 0 && frame_num >= 10) {
             should_kick = true;
             reason = RADPM_KICK_FPS_CHANGE;
-        } else if (since_kick_ns >= 250000000ULL) { // >= 250 ms cooldown per client
+        } else if (since_kick_ns >= 1000000000ULL) { // >= 1s cooldown per client
             double rel_diff = (last_fps_x100 > 0)
                                   ? std::fabs(static_cast<double>(cur_fps_x100) -
                                               static_cast<double>(last_fps_x100)) /
                                         static_cast<double>(last_fps_x100)
                                   : 1.0;
-            if (rel_diff >= 0.15) {
+            if (rel_diff >= 0.25) {
                 should_kick = true;
                 reason = RADPM_KICK_FPS_CHANGE;
-            } else if (is_spike && since_kick_ns >= 500000000ULL) {
-                should_kick = true;
-                reason = RADPM_KICK_SPIKE;
             }
         }
 

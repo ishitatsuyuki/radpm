@@ -98,25 +98,28 @@ static bool write_sysfs(const std::string &path, const std::string &val, bool dr
     return true;
 }
 
-// Core principle:
-//   - TC = 1/Gfx_FPS should be ~3.5x the frame period T_frame = 1/fps (clamped to [10, 30] Hz)
-//     so the EMA averages across multiple frames instead of tracking intra-frame idle.
-//   - error_rate_coeff = 0 eliminates immediate tick-1 idle drop.
-//   - error_coeff = -0.02..-0.03 keeps steady-state clock ripple < 20 MHz while dropping
-//     to min_freq in ~60 ms on true idle.
-//   - limit_c = 65% normally (55% if frame-time spikes were recently seen for extra headroom).
-static DpmParams compute_target_params(const ClientSnapshot &best) {
+// Uses wide hysteresis bands and zero spike-toggling so we issue ~1 SMC command per game session.
+static DpmParams compute_target_params(const ClientSnapshot &best, const DpmParams &cur) {
     DpmParams p;
     p.custom_active = true;
     double fps = std::max(24.0, std::min(360.0, best.fps));
 
-    // Quantize to coarse steps (10, 15, 20, 25, 30) to reduce pointless SMC churn.
-    double raw_gfx_fps = fps / 3.5;
-    int quantized = static_cast<int>(std::round(raw_gfx_fps / 5.0)) * 5;
-    p.gfx_fps = std::max(10, std::min(30, quantized));
+    // Only two wide Gfx_FPS tiers with hysteresis (avoid SMC churn during FPS dips):
+    //   - Low/medium refresh (<= 85 Hz):  Gfx_FPS = 15 (TC = 66.7 ms)
+    //   - High refresh (>= 115 Hz):       Gfx_FPS = 25 (TC = 40.0 ms)
+    if (cur.custom_active) {
+        if (cur.gfx_fps <= 15 && fps >= 115.0)
+            p.gfx_fps = 25;
+        else if (cur.gfx_fps >= 25 && fps <= 85.0)
+            p.gfx_fps = 15;
+        else
+            p.gfx_fps = cur.gfx_fps;
+    } else {
+        p.gfx_fps = (fps >= 100.0) ? 25 : 15;
+    }
 
-    p.limit_c = best.recent_spike ? 55 : 65;
-    p.err_coeff = (fps >= 120.0) ? -0.03 : -0.02;
+    p.limit_c = 60;
+    p.err_coeff = -0.03;
     p.err_rate_coeff = 0.0;
     p.min_freq_step = 5;
     p.min_act_type = 1;
@@ -235,7 +238,7 @@ int main(int argc, char **argv) {
     bool dry_run = false;
     std::string card_dev;
     double benefit_threshold = 1.0;
-    uint64_t min_smc_cooldown_ms = 2000;
+    uint64_t min_smc_cooldown_ms = 10000;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--dry-run") == 0) {
@@ -382,7 +385,7 @@ int main(int argc, char **argv) {
         uint64_t idle_ms = 0;
         if (found) {
             all_idle_since_ns = 0;
-            target = compute_target_params(fastest);
+            target = compute_target_params(fastest, applied);
         } else {
             target.custom_active = false;
             if (all_idle_since_ns == 0) all_idle_since_ns = now;
